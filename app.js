@@ -5,7 +5,7 @@ const seed = () => ({
   settings: { name: 'Sairaa Bridal and Salon' },
   services: [['Haircut', 200], ['Eyebrow threading', 50], ['Facial', 600], ['Hair colour', 800], ['Waxing', 300], ['Bridal makeup', 5000]]
     .map(([name, price]) => ({ id: uid(), name, price })),
-  staff: [], attendance: [], customers: [], appts: [], bills: [], stock: [], moves: [], expenses: []
+  staff: [], attendance: [], customers: [], appts: [], bills: [], stock: [], moves: [], income: [], expenses: []
 });
 
 let db = seed();
@@ -157,6 +157,10 @@ function stockScreen() {
     <h2>Stock history</h2><div class="card">${db.moves.slice(-20).reverse().map(m => `<div class="pick"><span>${esc(m.name)}<div class="muted">${day(new Date(m.at))} ${clock(m.at)}</div></span><b>${m.change > 0 ? '+' : ''}${m.change} → ${m.qty}</b></div>`).join('') || empty('No changes yet.')}</div>`;
 }
 
+const editIncome = id => edit('income', id, 'earning', [
+  { key: 'date', label: 'Date', type: 'date', value: day(), required: true },
+  { key: 'amount', label: 'Amount earned (₹)', type: 'number', required: true },
+  { key: 'what', label: 'Note (optional)' }]);
 const editExpense = id => edit('expenses', id, 'expense', [
   { key: 'date', label: 'Date', type: 'date', value: day(), required: true },
   { key: 'what', label: 'Spent on', required: true },
@@ -248,6 +252,14 @@ const custList = () => db.customers.filter(c => (c.name + c.phone).toLowerCase()
 }).join('') || empty('No customers found.');
 
 const pages = {
+  Earnings: () => {
+    const inMonth = list => db[list].filter(x => x.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
+    const got = inMonth('income'), earned = sum(got, x => x.amount), spent = sum(inMonth('expenses'), x => x.amount);
+    return `<input type="month" id="month" value="${month}"><p><button class="wide" data-act="income">+ Add earning</button></p>
+      <div class="card center">Earned this month<div class="big">${money(earned)}</div></div>
+      <div class="stats"><div class="card">Spent<b>${money(spent)}</b></div><div class="card">Left over<b>${money(earned - spent)}</b></div></div>
+      <h2>Entries (tap to correct)</h2>${got.map(x => listCard('income', x.id, x.date, money(x.amount), esc(x.what))).join('') || empty('No earnings entered this month.')}`;
+  },
   Customers: () => `<input id="query" placeholder="Search name or phone" value="${esc(query)}"><p><button data-act="customer">+ New customer</button></p><div id="list">${custList()}</div>`,
   Expenses: () => `<button data-act="expense">+ New expense</button>${[...db.expenses].sort((a, b) => b.date.localeCompare(a.date)).map(x => listCard('expense', x.id, esc(x.what), money(x.amount), x.date)).join('')}`,
   Services: () => `<button data-act="service">+ New service</button>${db.services.map(s => listCard('service', s.id, esc(s.name), '')).join('')}`,
@@ -285,7 +297,7 @@ function render() {
 
 // ---------- events ----------
 const actions = {
-  appt: editAppt, customer: editCustomer, staff: editStaff, service: editService, stock: editStock, expense: editExpense,
+  appt: editAppt, customer: editCustomer, staff: editStaff, service: editService, stock: editStock, expense: editExpense, income: editIncome,
   shift: id => unlock(() => editShift(id)), punch, backup, unlock: () => unlock(), lock, changePin: () => setPin(),
   less: id => adjust(id, -1), more: id => adjust(id, 1),
   page: id => { sub = id; render(); }, back: () => { sub = null; render(); }

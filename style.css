@@ -27,3 +27,4 @@ dialog { border: 1px solid var(--peacock); border-radius: 14px; background: #071
 dialog::backdrop { background: rgba(0,0,0,.75); }
 table { width: 100%; border-collapse: collapse; background: #0a1a1c; font-size: 15px; }
 td, th { border-bottom: 1px solid var(--line); padding: 8px 6px; text-align: left; }
+.big { font-size: 34px; font-weight: 700; color: var(--peacock); }
