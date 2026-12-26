@@ -251,13 +251,31 @@ const custList = () => db.customers.filter(c => (c.name + c.phone).toLowerCase()
   return listCard('customer', c.id, esc(c.name), esc(c.phone), esc(c.notes));
 }).join('') || empty('No customers found.');
 
+// Month-by-month comparison: one bar per month for the last 12, starting at the first month with an entry.
+const earnedIn = m => sum(db.income.filter(x => x.date.startsWith(m)), x => x.amount);
+const monthBack = (m, n) => day(new Date(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 1 - n, 1)).slice(0, 7);
+const monthName = m => new Date(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 1, 1).toLocaleDateString('en-IN', { month: 'short', year: '2-digit' });
+function compare() {
+  const diff = earnedIn(month) - earnedIn(monthBack(month, 1));
+  return diff ? `${money(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} than ${monthName(monthBack(month, 1))}` : `Same as ${monthName(monthBack(month, 1))}`;
+}
+function chart() {
+  let months = Array.from({ length: 12 }, (_, i) => monthBack(day().slice(0, 7), 11 - i));
+  const first = months.findIndex(m => earnedIn(m) > 0);
+  if (first < 0) return empty('The graph appears after you add an earning.');
+  months = months.slice(first);
+  const max = Math.max(...months.map(earnedIn));
+  return `<div class="card">${months.map(m => `<div class="bar-row ${m === month ? 'on' : ''}" data-act="month" data-id="${m}"><span>${monthName(m)}</span><div><i style="width:${earnedIn(m) / max * 100}%"></i></div><b>${money(earnedIn(m))}</b></div>`).join('')}</div>`;
+}
+
 const pages = {
   Earnings: () => {
     const inMonth = list => db[list].filter(x => x.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
     const got = inMonth('income'), earned = sum(got, x => x.amount), spent = sum(inMonth('expenses'), x => x.amount);
     return `<input type="month" id="month" value="${month}"><p><button class="wide" data-act="income">+ Add earning</button></p>
-      <div class="card center">Earned this month<div class="big">${money(earned)}</div></div>
+      <div class="card center">Earned this month<div class="big">${money(earned)}</div><div class="muted">${compare()}</div></div>
       <div class="stats"><div class="card">Spent<b>${money(spent)}</b></div><div class="card">Left over<b>${money(earned - spent)}</b></div></div>
+      <h2>Month by month</h2>${chart()}
       <h2>Entries (tap to correct)</h2>${got.map(x => listCard('income', x.id, x.date, money(x.amount), esc(x.what))).join('') || empty('No earnings entered this month.')}`;
   },
   Customers: () => `<input id="query" placeholder="Search name or phone" value="${esc(query)}"><p><button data-act="customer">+ New customer</button></p><div id="list">${custList()}</div>`,
@@ -299,7 +317,7 @@ function render() {
 const actions = {
   appt: editAppt, customer: editCustomer, staff: editStaff, service: editService, stock: editStock, expense: editExpense, income: editIncome,
   shift: id => unlock(() => editShift(id)), punch, backup, unlock: () => unlock(), lock, changePin: () => setPin(),
-  less: id => adjust(id, -1), more: id => adjust(id, 1),
+  month: id => { month = id; render(); }, less: id => adjust(id, -1), more: id => adjust(id, 1),
   page: id => { sub = id; render(); }, back: () => { sub = null; render(); }
 };
 document.addEventListener('click', e => {
