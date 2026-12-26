@@ -5,7 +5,7 @@ const seed = () => ({
   settings: { name: 'Sairaa Bridal and Salon' },
   services: [['Haircut', 200], ['Eyebrow threading', 50], ['Facial', 600], ['Hair colour', 800], ['Waxing', 300], ['Bridal makeup', 5000]]
     .map(([name, price]) => ({ id: uid(), name, price })),
-  staff: [], attendance: [], customers: [], appts: [], bills: [], stock: [], expenses: []
+  staff: [], attendance: [], customers: [], appts: [], bills: [], stock: [], moves: [], expenses: []
 });
 
 let db = seed();
@@ -68,6 +68,54 @@ function edit(list, id, title, fields, extra = {}) {
     old ? () => { db[list] = db[list].filter(x => x.id !== id); } : null);
 }
 
+// ---------- owner lock ----------
+// Keeps staff out of private screens. A screen lock only: the records are not encrypted.
+let unlocked = false, hiddenAt = 0;
+async function hash(text) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(db.settings.salt + text));
+  return [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+function ask(title, fields, onOk, extra = '') {
+  const dlg = $('#dlg');
+  dlg.innerHTML = `<form><h2>${title}</h2>${fields.map(([key, label]) => `<label>${label}</label><input name="${key}" type="password" autocomplete="off" required>`).join('')}
+    <p class="warn" id="msg"></p><p><button>OK</button><button type="button" class="alt" id="cancel">Cancel</button>${extra}</p></form>`;
+  dlg.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const error = await onOk(Object.fromEntries(new FormData(e.target)));
+    if (error) $('#msg').textContent = error;
+  };
+  dlg.querySelector('#cancel').onclick = () => dlg.close();
+  dlg.showModal();
+}
+function opened(then) { unlocked = true; $('#dlg').close(); render(); then?.(); }
+function setPin(then) {
+  ask('Set the owner PIN', [['pin', 'New PIN (4 or more digits)'], ['again', 'Type it again']], async d => {
+    if (!/^\d{4,}$/.test(d.pin)) return 'Use at least 4 digits.';
+    if (d.pin !== d.again) return 'The two PINs do not match.';
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0]).padStart(10, '0');
+    db.settings.salt = uid() + uid();
+    db.settings.pin = await hash(d.pin);
+    db.settings.recovery = await hash(code);
+    save();
+    alert(`Write this recovery code on paper and keep it safe:\n\n${code}\n\nIt is the only way in if you forget the PIN.`);
+    opened(then);
+  });
+}
+function unlock(then) {
+  if (unlocked) return then?.();
+  if (!db.settings.pin) return setPin(then);
+  ask('Owner PIN', [['pin', 'Enter PIN']], async d => {
+    if (await hash(d.pin) !== db.settings.pin) return 'Wrong PIN.';
+    opened(then);
+  }, '<button type="button" class="alt" id="forgot">Forgot PIN</button>');
+  $('#forgot').onclick = () => ask('Forgot PIN', [['code', 'Recovery code']], async d => {
+    if (await hash(d.code.trim()) !== db.settings.recovery) return 'Wrong recovery code.';
+    setPin(then);
+  });
+}
+function lock() { unlocked = false; $('#dlg').close(); $('#dlg').innerHTML = ''; render(); }
+const locked = () => `<div class="card center"><h2>Owner only</h2><p class="muted">Enter the owner PIN to see this.</p><button data-act="unlock">Unlock</button></div>`;
+
 // ---------- editors ----------
 const editCustomer = id => edit('customers', id, 'customer', [
   { key: 'name', label: 'Name', required: true },
@@ -78,12 +126,37 @@ const editStaff = id => edit('staff', id, 'staff member', [
   { key: 'phone', label: 'Phone', type: 'tel' },
   { key: 'pin', label: 'Clock-in PIN (optional)', type: 'tel' }]);
 const editService = id => edit('services', id, 'service', [
-  { key: 'name', label: 'Service', required: true },
-  { key: 'price', label: 'Price (₹)', type: 'number', required: true }]);
-const editStock = id => edit('stock', id, 'product', [
-  { key: 'name', label: 'Product', required: true },
-  { key: 'qty', label: 'Quantity left', type: 'number' },
-  { key: 'min', label: 'Warn when at or below', type: 'number', value: 1 }]);
+  { key: 'name', label: 'Service', required: true }]);
+const logMove = (name, change, qty) => { db.moves.push({ at: Date.now(), name, change, qty }); db.moves = db.moves.slice(-500); };
+function editStock(id) {
+  const old = id && find('stock', id);
+  form(old ? 'Edit product' : 'New product', [
+    { key: 'name', label: 'Product', value: old?.name, required: true },
+    { key: 'qty', label: 'Quantity in stock', type: 'number', value: old?.qty },
+    { key: 'min', label: 'Warn when at or below', type: 'number', value: old?.min ?? 1 },
+    { key: 'cost', label: 'Cost of one (₹, optional)', type: 'number', value: old?.cost }
+  ], d => {
+    const change = d.qty - (old?.qty ?? 0);
+    if (old) Object.assign(old, d); else db.stock.push({ id: uid(), ...d });
+    if (change || !old) logMove(d.name, change, d.qty);
+  }, old ? () => { logMove(`${old.name} (deleted)`, -old.qty, 0); db.stock = db.stock.filter(x => x.id !== id); } : null);
+}
+function adjust(id, by) {
+  const p = find('stock', id);
+  if (p.qty + by < 0) return;
+  p.qty += by;
+  logMove(p.name, by, p.qty);
+  save(); render();
+}
+const stockList = () => db.stock.filter(p => p.name.toLowerCase().includes(query.toLowerCase())).sort((a, b) => a.name.localeCompare(b.name)).map(p =>
+  `<div class="card"><div class="row"><b>${esc(p.name)}</b><span>${p.qty} in stock</span></div>${p.qty <= p.min ? '<div class="warn">Buy soon</div>' : ''}
+  <button data-act="less" data-id="${p.id}">− Used 1</button><button data-act="more" data-id="${p.id}">+ Added 1</button><button class="alt" data-act="stock" data-id="${p.id}">Edit</button></div>`).join('') || empty('No products found.');
+function stockScreen() {
+  return `<div class="stats"><div class="card">Products<b>${db.stock.length}</b></div><div class="card">Stock value<b>${money(sum(db.stock, p => p.qty * (p.cost || 0)))}</b></div></div>
+    <p><button class="wide" data-act="stock">+ New product</button></p><input id="query" placeholder="Search product" value="${esc(query)}"><p></p><div id="list">${stockList()}</div>
+    <h2>Stock history</h2><div class="card">${db.moves.slice(-20).reverse().map(m => `<div class="pick"><span>${esc(m.name)}<div class="muted">${day(new Date(m.at))} ${clock(m.at)}</div></span><b>${m.change > 0 ? '+' : ''}${m.change} → ${m.qty}</b></div>`).join('') || empty('No changes yet.')}</div>`;
+}
+
 const editExpense = id => edit('expenses', id, 'expense', [
   { key: 'date', label: 'Date', type: 'date', value: day(), required: true },
   { key: 'what', label: 'Spent on', required: true },
@@ -104,7 +177,7 @@ function punch(staffId) {
   const open = openShift(staffId);
   if (open && open.date !== day()) {
     alert(`${s.name} did not clock out on ${open.date}. Please enter the correct time.`);
-    return editShift(open.id);
+    return unlock(() => editShift(open.id));
   }
   if (open) open.out = Date.now();
   else db.attendance.push({ id: uid(), staffId, date: day(), in: Date.now(), out: null });
@@ -127,21 +200,17 @@ function editShift(id) {
 
 // ---------- screens ----------
 let tab = 'home', sub = null, bookDate = day(), month = day().slice(0, 7), query = '';
-let cart = { qty: {}, customerId: '', staffId: '', discount: 0, pay: 'Cash' };
 
 const apptCard = a => `<div class="card" data-act="appt" data-id="${a.id}"><div class="row"><b>${esc(a.time)} · ${esc(a.name)}</b><span class="muted">${esc(nameOf('staff', a.staffId, 'Me'))}</span></div><div class="muted">${esc(nameOf('services', a.service, 'Service not decided'))} ${esc(a.phone)}</div></div>`;
 const apptsOn = d => db.appts.filter(a => a.date === d).sort((a, b) => a.time.localeCompare(b.time));
 const low = () => db.stock.filter(p => p.qty <= p.min);
 
 function home() {
-  const bills = db.bills.filter(b => b.date === day());
   const inNow = db.staff.filter(s => openShift(s.id)?.date === day());
   return `<div class="stats">
-    <div class="card">Earned today<b>${money(sum(bills, b => b.total))}</b></div>
-    <div class="card">Bills today<b>${bills.length}</b></div>
     <div class="card">Bookings today<b>${apptsOn(day()).length}</b></div>
     <div class="card">Staff in now<b>${inNow.length} / ${db.staff.length}</b></div></div>
-    ${low().length ? `<h2 class="warn">Buy soon</h2><div class="card">${low().map(p => `${esc(p.name)} (${p.qty} left)`).join('<br>')}</div>` : ''}
+    ${unlocked && low().length ? `<h2 class="warn">Buy soon</h2><div class="card">${low().map(p => `${esc(p.name)} (${p.qty} left)`).join('<br>')}</div>` : ''}
     <h2>Today's bookings</h2>${apptsOn(day()).map(apptCard).join('') || empty('No bookings today.')}`;
 }
 
@@ -150,92 +219,40 @@ function book() {
     ${apptsOn(bookDate).map(apptCard).join('') || empty('No bookings on this day.')}`;
 }
 
-const cartTotal = () => Math.max(0, sum(db.services, s => s.price * (cart.qty[s.id] || 0)) - cart.discount);
-function bill() {
-  const sel = (id, list, val) => `<select id="${id}">${list.map(([v, t]) => `<option value="${esc(v)}" ${v === val ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
-  const recent = db.bills.slice(-10).reverse();
-  return `<label>Customer</label>${sel('customerId', options(db.customers, '', 'Walk-in'), cart.customerId)}
-    <button class="alt" data-act="customer">+ New customer</button>
-    <label>Done by</label>${sel('staffId', options(db.staff, '', 'Me'), cart.staffId)}
-    <h2>Services (enter how many)</h2><div class="card">${db.services.map(s => `<div class="pick"><span>${esc(s.name)}<div class="muted">${money(s.price)}</div></span><input type="number" min="0" inputmode="numeric" data-qty="${s.id}" value="${cart.qty[s.id] || ''}" aria-label="${esc(s.name)} quantity"></div>`).join('')}</div>
-    <label>Discount (₹)</label><input type="number" min="0" id="discount" value="${cart.discount || ''}">
-    <label>Paid by</label>${sel('pay', ['Cash', 'UPI', 'Card'].map(x => [x, x]), cart.pay)}
-    <h2>Total: <span id="total">${money(cartTotal())}</span></h2>
-    <button class="wide" data-act="saveBill">Save bill</button>
-    <h2>Recent bills</h2>${recent.map(b => `<div class="card" data-act="showBill" data-id="${b.id}"><div class="row"><b>${esc(b.customer)}</b><b>${money(b.total)}</b></div><div class="muted">${b.date} ${clock(b.at)} · ${esc(b.pay)} · ${esc(b.items.map(i => i.name).join(', '))}</div></div>`).join('') || empty('No bills yet.')}`;
-}
-
-function saveBill() {
-  const items = db.services.filter(s => cart.qty[s.id] > 0).map(s => ({ name: s.name, price: s.price, qty: cart.qty[s.id] }));
-  if (!items.length) return alert('Enter a quantity for at least one service.');
-  const c = find('customers', cart.customerId);
-  const b = { id: uid(), at: Date.now(), date: day(), customerId: cart.customerId, customer: c?.name ?? 'Walk-in', phone: c?.phone ?? '',
-    staffId: cart.staffId, items, discount: cart.discount, total: cartTotal(), pay: cart.pay };
-  db.bills.push(b);
-  cart = { qty: {}, customerId: '', staffId: '', discount: 0, pay: 'Cash' };
-  save(); render(); showBill(b.id);
-}
-
-function showBill(id) {
-  const b = find('bills', id), dlg = $('#dlg');
-  const text = [db.settings.name, `Date: ${b.date} ${clock(b.at)}`, ...b.items.map(i => `${i.name} x${i.qty}: ${money(i.price * i.qty)}`),
-    b.discount ? `Discount: ${money(b.discount)}` : '', `Total: ${money(b.total)} (${b.pay})`, 'Thank you!'].filter(Boolean).join('\n');
-  let phone = (b.phone || '').replace(/\D/g, '');
-  if (phone.length === 10) phone = '91' + phone;
-  dlg.innerHTML = `<h2>Bill: ${esc(b.customer)}</h2><p style="white-space:pre-line">${esc(text)}</p>
-    <a href="https://wa.me/${phone}?text=${encodeURIComponent(text)}" target="_blank" rel="noopener"><button>Send on WhatsApp</button></a>
-    <button class="alt" id="cancel">Close</button><button class="alt" id="del">Delete bill</button>`;
-  dlg.querySelector('#cancel').onclick = () => dlg.close();
-  dlg.querySelector('#del').onclick = () => {
-    if (confirm('Delete this bill?')) { db.bills = db.bills.filter(x => x.id !== id); save(); dlg.close(); render(); }
-  };
-  dlg.showModal();
-}
-
 function staffScreen() {
   const cards = db.staff.map(s => {
     const open = openShift(s.id);
     const done = db.attendance.filter(a => a.staffId === s.id && a.date === day());
-    return `<div class="card"><div class="row"><b>${esc(s.name)}</b><button class="alt" data-act="staff" data-id="${s.id}">Edit</button></div>
+    return `<div class="card"><div class="row"><b>${esc(s.name)}</b>${unlocked ? `<button class="alt" data-act="staff" data-id="${s.id}">Edit</button>` : ''}</div>
       <div class="muted">${done.map(a => `${clock(a.in)} – ${a.out ? clock(a.out) : 'working'}`).join(', ') || 'Not clocked in today'}</div>
       ${open && open.date !== day() ? `<div class="warn">No clock-out on ${open.date}</div>` : ''}
       <button class="wide ${open ? 'alt' : ''}" data-act="punch" data-id="${s.id}">${open ? 'Clock OUT' : 'Clock IN'}</button></div>`;
   }).join('');
   const rows = db.staff.map(s => {
     const list = db.attendance.filter(a => a.staffId === s.id && a.date.startsWith(month));
-    const work = db.bills.filter(b => b.staffId === s.id && b.date.startsWith(month));
-    return `<tr><td>${esc(s.name)}</td><td>${new Set(list.map(a => a.date)).size}</td><td>${hours(sum(list, a => a.out ? a.out - a.in : 0))}</td><td>${money(sum(work, b => b.total))}</td></tr>`;
+    return `<tr><td>${esc(s.name)}</td><td>${new Set(list.map(a => a.date)).size}</td><td>${hours(sum(list, a => a.out ? a.out - a.in : 0))}</td></tr>`;
   }).join('');
   const log = db.attendance.filter(a => a.date.startsWith(month)).sort((a, b) => b.in - a.in);
-  return `${cards || empty('Add your staff to start recording attendance.')}
+  const clocks = cards || empty('No staff added yet.');
+  if (!unlocked) return `${clocks}<p><button class="alt wide" data-act="unlock">Owner: add staff and view reports</button></p>`;
+  return `${clocks}
     <button data-act="staff">+ Add staff</button>${db.staff.length ? '<button class="alt" data-act="shift">Add missed entry</button>' : ''}
     <h2>Monthly report</h2><input type="month" id="month" value="${month}">
-    <table><tr><th>Name</th><th>Days</th><th>Hours</th><th>Work billed</th></tr>${rows}</table>
+    <table><tr><th>Name</th><th>Days</th><th>Hours</th></tr>${rows}</table>
     <h2>Entries (tap to correct)</h2>${log.map(a => `<div class="card" data-act="shift" data-id="${a.id}"><div class="row"><b>${esc(nameOf('staff', a.staffId, 'Removed staff'))}</b><span>${a.date}</span></div><div class="muted">${clock(a.in)} – ${a.out ? `${clock(a.out)} · ${hours(a.out - a.in)}` : 'not clocked out'}</div></div>`).join('') || empty('No entries this month.')}`;
 }
 
 const listCard = (act, id, left, right, note = '') => `<div class="card" data-act="${act}" data-id="${id}"><div class="row"><b>${left}</b><span>${right}</span></div><div class="muted">${note}</div></div>`;
 const custList = () => db.customers.filter(c => (c.name + c.phone).toLowerCase().includes(query.toLowerCase())).map(c => {
-  const visits = db.bills.filter(b => b.customerId === c.id);
-  const last = visits.at(-1);
-  return listCard('customer', c.id, esc(c.name), esc(c.phone), `${visits.length} visits${last ? `, last ${last.date}: ${esc(last.items.map(i => i.name).join(', '))}` : ''}<br>${esc(c.notes)}`);
+  return listCard('customer', c.id, esc(c.name), esc(c.phone), esc(c.notes));
 }).join('') || empty('No customers found.');
 
 const pages = {
-  Customers: () => `<input id="query" placeholder="Search name or phone" value="${esc(query)}"><p><button data-act="customer">+ New customer</button></p><div id="custs">${custList()}</div>`,
-  Stock: () => `<button data-act="stock">+ New product</button>${db.stock.map(p => listCard('stock', p.id, esc(p.name), `${p.qty} left`, p.qty <= p.min ? '<span class="warn">Buy soon</span>' : '')).join('')}`,
+  Customers: () => `<input id="query" placeholder="Search name or phone" value="${esc(query)}"><p><button data-act="customer">+ New customer</button></p><div id="list">${custList()}</div>`,
   Expenses: () => `<button data-act="expense">+ New expense</button>${[...db.expenses].sort((a, b) => b.date.localeCompare(a.date)).map(x => listCard('expense', x.id, esc(x.what), money(x.amount), x.date)).join('')}`,
-  Services: () => `<button data-act="service">+ New service</button>${db.services.map(s => listCard('service', s.id, esc(s.name), money(s.price))).join('')}`,
-  Reports: () => {
-    const bills = db.bills.filter(b => b.date.startsWith(month));
-    const earned = sum(bills, b => b.total), spent = sum(db.expenses.filter(x => x.date.startsWith(month)), x => x.amount);
-    const by = pay => money(sum(bills.filter(b => b.pay === pay), b => b.total));
-    return `<input type="month" id="month" value="${month}"><p></p><div class="stats">
-      <div class="card">Earned<b>${money(earned)}</b></div><div class="card">Spent<b>${money(spent)}</b></div>
-      <div class="card">Left over<b>${money(earned - spent)}</b></div><div class="card">Bills<b>${bills.length}</b></div></div>
-      <h2>Payments</h2><div class="card">Cash: ${by('Cash')}<br>UPI: ${by('UPI')}<br>Card: ${by('Card')}</div>`;
-  },
+  Services: () => `<button data-act="service">+ New service</button>${db.services.map(s => listCard('service', s.id, esc(s.name), '')).join('')}`,
   Settings: () => `<label>Salon name</label><input id="salonName" value="${esc(db.settings.name)}">
+    <h2>Security</h2><button data-act="changePin">Change owner PIN</button>
     <h2>Backup</h2><p class="muted">Records are kept only on this phone. Save a backup every week and send it to yourself on WhatsApp or Google Drive.</p>
     <button data-act="backup">Save backup</button><label>Restore from a backup file</label><input type="file" id="restore" accept=".json">`
 };
@@ -250,15 +267,15 @@ function backup() {
 async function restore(file) {
   try {
     const data = JSON.parse(await file.text());
-    if (!['services', 'bills', 'customers', 'staff'].every(k => Array.isArray(data[k]))) throw new Error('not a backup');
+    if (!['services', 'customers', 'staff', 'stock'].every(k => Array.isArray(data[k]))) throw new Error('not a backup');
     if (!confirm('Replace everything on this phone with this backup?')) return;
     db = Object.assign(seed(), data); save(); render();
   } catch (e) { alert('That file is not a salon backup.'); }
 }
 
-const tabs = { home: ['Home', home], book: ['Bookings', book], bill: ['Bill', bill], staff: ['Staff', staffScreen], more: ['More', () => sub
+const tabs = { home: ['Home', home], book: ['Bookings', book], stock: ['Stock', () => unlocked ? stockScreen() : locked()], staff: ['Staff', staffScreen], more: ['More', () => !unlocked ? locked() : sub
   ? `<button class="alt" data-act="back">‹ Back</button><h2>${sub}</h2>${pages[sub]()}`
-  : Object.keys(pages).map(p => `<button class="wide alt" data-act="page" data-id="${p}">${p}</button>`).join('')] };
+  : Object.keys(pages).map(p => `<button class="wide alt" data-act="page" data-id="${p}">${p}</button>`).join('') + '<button class="wide" data-act="lock">Lock now</button>'] };
 
 function render() {
   $('#title').textContent = db.settings.name;
@@ -269,30 +286,34 @@ function render() {
 // ---------- events ----------
 const actions = {
   appt: editAppt, customer: editCustomer, staff: editStaff, service: editService, stock: editStock, expense: editExpense,
-  shift: editShift, punch, showBill, saveBill, backup,
+  shift: id => unlock(() => editShift(id)), punch, backup, unlock: () => unlock(), lock, changePin: () => setPin(),
+  less: id => adjust(id, -1), more: id => adjust(id, 1),
   page: id => { sub = id; render(); }, back: () => { sub = null; render(); }
 };
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-tab]');
-  if (t) { tab = t.dataset.tab; sub = null; render(); return scrollTo(0, 0); }
+  if (t) { tab = t.dataset.tab; sub = null; query = ''; render(); return scrollTo(0, 0); }
   const a = e.target.closest('[data-act]');
   if (a) actions[a.dataset.act](a.dataset.id);
 });
 document.addEventListener('input', e => {
   const el = e.target;
-  if (el.dataset.qty) cart.qty[el.dataset.qty] = Math.max(0, Math.floor(Number(el.value)) || 0);
-  else if (el.id === 'discount') cart.discount = Math.max(0, Number(el.value) || 0);
-  else if (el.id === 'query') { query = el.value; $('#custs').innerHTML = custList(); return; }
-  else return;
-  $('#total').textContent = money(cartTotal());
+  if (el.id !== 'query') return;
+  query = el.value;
+  $('#list').innerHTML = tab === 'stock' ? stockList() : custList();
 });
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.id === 'bookDate' && el.value) { bookDate = el.value; render(); }
   else if (el.id === 'month' && el.value) { month = el.value; render(); }
-  else if (['customerId', 'staffId', 'pay'].includes(el.id) && el.closest('#view')) cart[el.id] = el.value;
   else if (el.id === 'salonName') { db.settings.name = el.value.trim() || 'Sairaa Bridal and Salon'; save(); render(); }
   else if (el.id === 'restore' && el.files[0]) restore(el.files[0]);
+});
+
+// Lock again after a minute away, so choosing a backup file does not lock the screen.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (unlocked && Date.now() - hiddenAt > 60000) lock();
 });
 
 render();
