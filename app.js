@@ -69,7 +69,7 @@ function edit(list, id, title, fields, extra = {}) {
 }
 
 // ---------- owner lock ----------
-// Keeps staff out of private screens. A screen lock only: the records are not encrypted.
+// One PIN when the app opens. A screen lock only: the records are not encrypted.
 let unlocked = false, hiddenAt = 0;
 async function hash(text) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(db.settings.salt + text));
@@ -77,7 +77,7 @@ async function hash(text) {
 }
 function ask(title, fields, onOk, extra = '') {
   const dlg = $('#dlg');
-  dlg.innerHTML = `<form><h2>${title}</h2>${fields.map(([key, label]) => `<label>${label}</label><input name="${key}" type="password" autocomplete="off" required>`).join('')}
+  dlg.innerHTML = `<form><h2>${title}</h2>${fields.map(([key, label]) => `<label>${label}</label><input name="${key}" type="password" inputmode="numeric" autocomplete="off" required>`).join('')}
     <p class="warn" id="msg"></p><p><button>OK</button><button type="button" class="alt" id="cancel">Cancel</button>${extra}</p></form>`;
   dlg.querySelector('form').onsubmit = async e => {
     e.preventDefault();
@@ -87,8 +87,8 @@ function ask(title, fields, onOk, extra = '') {
   dlg.querySelector('#cancel').onclick = () => dlg.close();
   dlg.showModal();
 }
-function opened(then) { unlocked = true; $('#dlg').close(); render(); then?.(); }
-function setPin(then) {
+function opened() { unlocked = true; tab = 'home'; sub = null; $('#dlg').close(); render(); }
+function setPin() {
   ask('Set the owner PIN', [['pin', 'New PIN (4 or more digits)'], ['again', 'Type it again']], async d => {
     if (!/^\d{4,}$/.test(d.pin)) return 'Use at least 4 digits.';
     if (d.pin !== d.again) return 'The two PINs do not match.';
@@ -98,23 +98,29 @@ function setPin(then) {
     db.settings.recovery = await hash(code);
     save();
     alert(`Write this recovery code on paper and keep it safe:\n\n${code}\n\nIt is the only way in if you forget the PIN.`);
-    opened(then);
-  });
-}
-function unlock(then) {
-  if (unlocked) return then?.();
-  if (!db.settings.pin) return setPin(then);
-  ask('Owner PIN', [['pin', 'Enter PIN']], async d => {
-    if (await hash(d.pin) !== db.settings.pin) return 'Wrong PIN.';
-    opened(then);
-  }, '<button type="button" class="alt" id="forgot">Forgot PIN</button>');
-  $('#forgot').onclick = () => ask('Forgot PIN', [['code', 'Recovery code']], async d => {
-    if (await hash(d.code.trim()) !== db.settings.recovery) return 'Wrong recovery code.';
-    setPin(then);
+    opened();
   });
 }
 function lock() { unlocked = false; $('#dlg').close(); $('#dlg').innerHTML = ''; render(); }
-const locked = () => `<div class="card center"><h2>Owner only</h2><p class="muted">Enter the owner PIN to see this.</p><button data-act="unlock">Unlock</button></div>`;
+// The first screen: PIN for the owner, clock in/out for staff. No other records are shown here.
+function lockScreen() {
+  const entry = db.settings.pin
+    ? `<form id="pinForm"><label for="pin">Enter your PIN</label><input id="pin" type="password" inputmode="numeric" autocomplete="off" required><p class="warn" id="pinMsg"></p><button class="wide">Open</button></form><button class="alt wide" data-act="forgot">Forgot PIN</button>`
+    : `<p>Choose a PIN to protect your salon records.</p><button class="wide" data-act="unlock">Set my PIN</button>`;
+  return `<div class="card center">${entry}</div>${db.staff.length ? `<h2>Staff clock in / out</h2>${db.staff.map(staffCard).join('')}` : ''}`;
+}
+function forgot() {
+  ask('Forgot PIN', [['code', 'Recovery code']], async d => {
+    if (await hash(d.code.trim()) !== db.settings.recovery) return 'Wrong recovery code.';
+    setPin();
+  });
+}
+document.addEventListener('submit', async e => {
+  if (e.target.id !== 'pinForm') return;
+  e.preventDefault();
+  if (await hash($('#pin').value) === db.settings.pin) opened();
+  else { $('#pin').value = ''; $('#pinMsg').textContent = 'Wrong PIN.'; }
+});
 
 // ---------- editors ----------
 const editCustomer = id => edit('customers', id, 'customer', [
@@ -174,15 +180,12 @@ const editAppt = id => edit('appts', id, 'booking', [
   { key: 'staffId', label: 'Staff', type: 'select', options: options(db.staff, '', 'Me') }]);
 
 // ---------- attendance ----------
-const openShift = staffId => db.attendance.find(a => a.staffId === staffId && !a.out);
+const openShift = staffId => db.attendance.find(a => a.staffId === staffId && !a.out && a.date === day());
+const missed = () => db.attendance.filter(a => !a.out && a.date < day());
 function punch(staffId) {
   const s = find('staff', staffId);
   if (s.pin && prompt(`PIN for ${s.name}`) !== s.pin) return alert('Wrong PIN');
   const open = openShift(staffId);
-  if (open && open.date !== day()) {
-    alert(`${s.name} did not clock out on ${open.date}. Please enter the correct time.`);
-    return unlock(() => editShift(open.id));
-  }
   if (open) open.out = Date.now();
   else db.attendance.push({ id: uid(), staffId, date: day(), in: Date.now(), out: null });
   save(); render();
@@ -210,11 +213,13 @@ const apptsOn = d => db.appts.filter(a => a.date === d).sort((a, b) => a.time.lo
 const low = () => db.stock.filter(p => p.qty <= p.min);
 
 function home() {
-  const inNow = db.staff.filter(s => openShift(s.id)?.date === day());
-  return `<div class="stats">
-    <div class="card">Bookings today<b>${apptsOn(day()).length}</b></div>
+  const inNow = db.staff.filter(s => openShift(s.id));
+  const tile = (act, id, label) => `<button class="tile" data-act="${act}" data-id="${id}">${label}</button>`;
+  return `<div class="tiles">${tile('income', '', '+ Add earning')}${tile('appt', '', '+ New booking')}${tile('open', 'Earnings', 'Monthly earnings')}${tile('open', 'Offer posters', 'Offer posters')}</div>
+    <div class="stats"><div class="card">Earned this month<b>${money(earnedIn(day().slice(0, 7)))}</b></div>
     <div class="card">Staff in now<b>${inNow.length} / ${db.staff.length}</b></div></div>
-    ${unlocked && low().length ? `<h2 class="warn">Buy soon</h2><div class="card">${low().map(p => `${esc(p.name)} (${p.qty} left)`).join('<br>')}</div>` : ''}
+    ${low().length ? `<h2 class="warn">Buy soon</h2><div class="card">${low().map(p => `${esc(p.name)} (${p.qty} left)`).join('<br>')}</div>` : ''}
+    ${missed().length ? `<h2 class="warn">Forgot to clock out (tap to fix)</h2>${missed().map(a => `<div class="card" data-act="shift" data-id="${a.id}">${esc(nameOf('staff', a.staffId, 'Removed staff'))} · ${a.date}</div>`).join('')}` : ''}
     <h2>Today's bookings</h2>${apptsOn(day()).map(apptCard).join('') || empty('No bookings today.')}`;
 }
 
@@ -223,23 +228,21 @@ function book() {
     ${apptsOn(bookDate).map(apptCard).join('') || empty('No bookings on this day.')}`;
 }
 
+function staffCard(s) {
+  const open = openShift(s.id);
+  const done = db.attendance.filter(a => a.staffId === s.id && a.date === day());
+  return `<div class="card"><div class="row"><b>${esc(s.name)}</b>${unlocked ? `<button class="alt" data-act="staff" data-id="${s.id}">Edit</button>` : ''}</div>
+    <div class="muted">${done.map(a => `${clock(a.in)} – ${a.out ? clock(a.out) : 'working'}`).join(', ') || 'Not clocked in today'}</div>
+    <button class="wide ${open ? 'alt' : ''}" data-act="punch" data-id="${s.id}">${open ? 'Clock OUT' : 'Clock IN'}</button></div>`;
+}
 function staffScreen() {
-  const cards = db.staff.map(s => {
-    const open = openShift(s.id);
-    const done = db.attendance.filter(a => a.staffId === s.id && a.date === day());
-    return `<div class="card"><div class="row"><b>${esc(s.name)}</b>${unlocked ? `<button class="alt" data-act="staff" data-id="${s.id}">Edit</button>` : ''}</div>
-      <div class="muted">${done.map(a => `${clock(a.in)} – ${a.out ? clock(a.out) : 'working'}`).join(', ') || 'Not clocked in today'}</div>
-      ${open && open.date !== day() ? `<div class="warn">No clock-out on ${open.date}</div>` : ''}
-      <button class="wide ${open ? 'alt' : ''}" data-act="punch" data-id="${s.id}">${open ? 'Clock OUT' : 'Clock IN'}</button></div>`;
-  }).join('');
+  const cards = db.staff.map(staffCard).join('');
   const rows = db.staff.map(s => {
     const list = db.attendance.filter(a => a.staffId === s.id && a.date.startsWith(month));
     return `<tr><td>${esc(s.name)}</td><td>${new Set(list.map(a => a.date)).size}</td><td>${hours(sum(list, a => a.out ? a.out - a.in : 0))}</td></tr>`;
   }).join('');
   const log = db.attendance.filter(a => a.date.startsWith(month)).sort((a, b) => b.in - a.in);
-  const clocks = cards || empty('No staff added yet.');
-  if (!unlocked) return `${clocks}<p><button class="alt wide" data-act="unlock">Owner: add staff and view reports</button></p>`;
-  return `${clocks}
+  return `${cards || empty('No staff added yet.')}
     <button data-act="staff">+ Add staff</button>${db.staff.length ? '<button class="alt" data-act="shift">Add missed entry</button>' : ''}
     <h2>Monthly report</h2><input type="month" id="month" value="${month}">
     <table><tr><th>Name</th><th>Days</th><th>Hours</th></tr>${rows}</table>
@@ -305,12 +308,14 @@ async function restore(file) {
   } catch (e) { alert('That file is not a salon backup.'); }
 }
 
-const tabs = { home: ['Home', home], book: ['Bookings', book], stock: ['Stock', () => unlocked ? stockScreen() : locked()], staff: ['Staff', staffScreen], more: ['More', () => !unlocked ? locked() : sub
+const tabs = { home: ['Home', home], book: ['Bookings', book], stock: ['Stock', stockScreen], staff: ['Staff', staffScreen], more: ['More', () => sub
   ? `<button class="alt" data-act="back">‹ Back</button><h2>${sub}</h2>${pages[sub]()}`
-  : Object.keys(pages).map(p => `<button class="wide alt" data-act="page" data-id="${p}">${p}</button>`).join('') + '<button class="wide" data-act="lock">Lock now</button>'] };
+  : Object.keys(pages).map(p => `<button class="wide alt" data-act="page" data-id="${p}">${p}</button>`).join('')] };
 
 function render() {
   $('#title').textContent = db.settings.name;
+  $('#lockBtn').hidden = $('#nav').hidden = !unlocked;
+  if (!unlocked) { $('#view').innerHTML = lockScreen(); return; }
   $('#view').innerHTML = tabs[tab][1]();
   $('#nav').innerHTML = Object.entries(tabs).map(([k, [t]]) => `<button data-tab="${k}" class="${k === tab ? 'on' : ''}">${t}</button>`).join('');
 }
@@ -318,7 +323,8 @@ function render() {
 // ---------- events ----------
 const actions = {
   appt: editAppt, customer: editCustomer, staff: editStaff, service: editService, stock: editStock, expense: editExpense, income: editIncome,
-  shift: id => unlock(() => editShift(id)), punch, backup, unlock: () => unlock(), lock, changePin: () => setPin(),
+  shift: editShift, punch, backup, unlock: () => setPin(), forgot, lock,
+  open: id => { tab = 'more'; sub = id; render(); scrollTo(0, 0); }, changePin: () => setPin(),
   month: id => { month = id; render(); }, less: id => adjust(id, -1), more: id => adjust(id, 1),
   page: id => { sub = id; render(); }, back: () => { sub = null; render(); }
 };
@@ -343,10 +349,10 @@ document.addEventListener('change', e => {
   else if (el.id === 'restore' && el.files[0]) restore(el.files[0]);
 });
 
-// Lock again after a minute away, so choosing a backup file does not lock the screen.
+// Coming back after five minutes away counts as opening the app again.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) hiddenAt = Date.now();
-  else if (unlocked && Date.now() - hiddenAt > 60000) lock();
+  else if (unlocked && Date.now() - hiddenAt > 300000) lock();
 });
 
 render();

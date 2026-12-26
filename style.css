@@ -33,3 +33,9 @@ td, th { border-bottom: 1px solid var(--line); padding: 8px 6px; text-align: lef
 .bar-row b { text-align: right; }
 .bar-row.on span, .bar-row.on b { color: var(--peacock); font-weight: 700; }
 .poster { width: 100%; border-radius: 8px; display: block; margin-bottom: 6px; }
+[hidden] { display: none !important; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+header button { margin: 0; min-height: 38px; color: #fff; border-color: #fff; }
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+.tile { min-height: 84px; margin: 0; font-size: 18px; }
+#pinForm input { text-align: center; font-size: 26px; letter-spacing: 6px; }
