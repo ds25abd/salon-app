@@ -32,3 +32,4 @@ td, th { border-bottom: 1px solid var(--line); padding: 8px 6px; text-align: lef
 .bar-row i { display: block; height: 16px; background: var(--peacock); border-radius: 0 4px 4px 0; }
 .bar-row b { text-align: right; }
 .bar-row.on span, .bar-row.on b { color: var(--peacock); font-weight: 700; }
+.poster { width: 100%; border-radius: 8px; display: block; margin-bottom: 6px; }

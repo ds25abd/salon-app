@@ -5,7 +5,7 @@ const seed = () => ({
   settings: { name: 'Sairaa Bridal and Salon' },
   services: [['Haircut', 200], ['Eyebrow threading', 50], ['Facial', 600], ['Hair colour', 800], ['Waxing', 300], ['Bridal makeup', 5000]]
     .map(([name, price]) => ({ id: uid(), name, price })),
-  staff: [], attendance: [], customers: [], appts: [], bills: [], stock: [], moves: [], income: [], expenses: []
+  staff: [], attendance: [], customers: [], appts: [], bills: [], stock: [], moves: [], income: [], posters: [], expenses: []
 });
 
 let db = seed();
@@ -282,6 +282,8 @@ const pages = {
   Expenses: () => `<button data-act="expense">+ New expense</button>${[...db.expenses].sort((a, b) => b.date.localeCompare(a.date)).map(x => listCard('expense', x.id, esc(x.what), money(x.amount), x.date)).join('')}`,
   Services: () => `<button data-act="service">+ New service</button>${db.services.map(s => listCard('service', s.id, esc(s.name), '')).join('')}`,
   Settings: () => `<label>Salon name</label><input id="salonName" value="${esc(db.settings.name)}">
+    <label>Phone number (printed on posters)</label><input id="phone" type="tel" value="${esc(db.settings.phone)}">
+    <label>Address (printed on posters)</label><input id="address" value="${esc(db.settings.address)}">
     <h2>Security</h2><button data-act="changePin">Change owner PIN</button>
     <h2>Backup</h2><p class="muted">Records are kept only on this phone. Save a backup every week and send it to yourself on WhatsApp or Google Drive.</p>
     <button data-act="backup">Save backup</button><label>Restore from a backup file</label><input type="file" id="restore" accept=".json">`
@@ -337,6 +339,7 @@ document.addEventListener('change', e => {
   if (el.id === 'bookDate' && el.value) { bookDate = el.value; render(); }
   else if (el.id === 'month' && el.value) { month = el.value; render(); }
   else if (el.id === 'salonName') { db.settings.name = el.value.trim() || 'Sairaa Bridal and Salon'; save(); render(); }
+  else if (el.id === 'phone' || el.id === 'address') { db.settings[el.id] = el.value.trim(); save(); }
   else if (el.id === 'restore' && el.files[0]) restore(el.files[0]);
 });
 
